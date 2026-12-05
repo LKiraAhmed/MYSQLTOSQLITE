@@ -1,109 +1,83 @@
 <?php
-namespace src\migrate;
 
-use src\Database\DatabaseInterface;
-use PDO;
+declare(strict_types=1);
 
-class Migrate {
-    private $source;
-    private $destination;
+namespace LCode\DatabaseMigrator\Migrate;
 
-    public function __construct(DatabaseInterface $source, DatabaseInterface $destination) {
-        $this->source = $source;
-        $this->destination = $destination;
-    }
+use LCode\DatabaseMigrator\Database\DatabaseInterface;
+use LCode\DatabaseMigrator\Support\IdentifierValidator;
 
-    public function migrate($sourceTable, $destinationTable, $columns) {
+class Migrate
+{
+    public function __construct(
+        private readonly DatabaseInterface $source,
+        private readonly DatabaseInterface $destination,
+    ) {}
+
+    /**
+     * Migrates a specific table (with optional column subset) or all tables when $sourceTable is null/empty.
+     *
+     * @param  array<int, string>|string|null  $columns
+     */
+    public function migrate(
+        ?string $sourceTable = null,
+        ?string $destinationTable = null,
+        array|string|null $columns = '*',
+    ): MigrationResult {
         $this->source->connect();
         $this->destination->connect();
-        $sourceConn = $this->source->getConnection();
-        $destinationConn = $this->destination->getConnection();
 
-        // إذا لم يتم إدخال اسم جدول، قم بترحيل جميع الجداول
-        if (empty($sourceTable)) {
-            $tables = $this->getAllTables($sourceConn);
-            foreach ($tables as $table) {
-                $this->migrateTable($table, $table); // نقل الجدول بنفس الاسم
+        $rowsPerTable = [];
+
+        if ($sourceTable === null || trim($sourceTable) === '') {
+            foreach ($this->source->getTables() as $table) {
+                $rowsPerTable[$table] = $this->migrateTable($table, $table, '*');
             }
         } else {
-            $this->migrateTable($sourceTable, $destinationTable, $columns);
+            $target = ($destinationTable !== null && trim($destinationTable) !== '')
+                ? $destinationTable
+                : $sourceTable;
+
+            $rowsPerTable[$target] = $this->migrateTable($sourceTable, $target, $columns ?? '*');
         }
 
-        echo "Data migrated successfully.";
+        return new MigrationResult(
+            tablesMigrated: count($rowsPerTable),
+            totalRowsMigrated: array_sum($rowsPerTable),
+            rowsPerTable: $rowsPerTable,
+        );
     }
-    private function getTableColumnsWithTypes($sourceTable) {
-        $sourceConn = $this->source->getConnection();
-        $stmt = $sourceConn->query("DESCRIBE $sourceTable");
-        $columns = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        
-        $columnDefinitions = [];
-        foreach ($columns as $column) {
-            $type = $this->mapMysqlTypeToSqlite($column['Type']);
-            $columnDefinitions[] = "{$column['Field']} $type";
-        }
-        return implode(', ', $columnDefinitions);
-    }
-    
-    private function mapMysqlTypeToSqlite($mysqlType) {
-        // تحويل نوع بيانات MySQL إلى نوع مكافئ في SQLite
-        if (strpos($mysqlType, 'int') !== false) {
-            return 'INTEGER';
-        } elseif (strpos($mysqlType, 'varchar') !== false || strpos($mysqlType, 'text') !== false) {
-            return 'TEXT';
-        } elseif (strpos($mysqlType, 'float') !== false || strpos($mysqlType, 'double') !== false) {
-            return 'REAL';
+
+    /**
+     * @param  array<int, string>|string  $columns
+     */
+    private function migrateTable(string $sourceTable, string $destinationTable, array|string $columns): int
+    {
+        $safeSource = IdentifierValidator::assertValid($sourceTable, 'source table');
+        $safeDest = IdentifierValidator::assertValid($destinationTable, 'destination table');
+
+        $sourceSchema = $this->source->getColumns($safeSource);
+
+        if ($columns === '*' || $columns === ['*']) {
+            $selectedSchema = $sourceSchema;
         } else {
-            return 'TEXT'; 
-        }
-    }
-    private function migrateTable($sourceTable, $destinationTable, $columns = '*') {
-        $sourceConn = $this->source->getConnection();
-        $destinationConn = $this->destination->getConnection();
-    
-        if ($columns === '*') {
-            $columns = $this->getTableColumns($sourceTable);
-            $columnNames = explode(',', $columns);
-            $destinationTableColumns = $this->getTableColumnsWithTypes($sourceTable);
-        } else {
-            $columnNames = explode(',', $columns);
-            $destinationTableColumns = $this->generateTableColumnsDefinition($columnNames);
-        }
-    
-        $this->destination->createTableIfNotExists($destinationTable, $destinationTableColumns);
-    
-        $quotedColumns = array_map(function($col) {
-            return "`$col`";
-        }, $columnNames);
-        $quotedColumnsList = implode(', ', $quotedColumns);
-    
-        $stmt = $sourceConn->query("SELECT $quotedColumnsList FROM $sourceTable");
-        $data = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    
-        foreach ($data as $row) {
-            $this->destination->insert($destinationTable, $columnNames, $row);
-        }
-    }
-    
-    private function getAllTables($sourceConn) {
-        $stmt = $sourceConn->query("SHOW TABLES");
-        return $stmt->fetchAll(PDO::FETCH_COLUMN);
-    }
+            $requested = is_array($columns)
+                ? $columns
+                : array_map('trim', explode(',', $columns));
 
-    private function getTableColumns($sourceTable) {
-        $sourceConn = $this->source->getConnection();
-        $stmt = $sourceConn->query("DESCRIBE $sourceTable");
-        $columns = $stmt->fetchAll(PDO::FETCH_COLUMN);
-        return implode(',', $columns);
-    }
+            $safeRequested = IdentifierValidator::assertAllValid($requested, 'column');
+            $selectedSchema = [];
 
-    private function generateTableColumnsDefinition($columns) {
-        $columnDefinitions = [];
-        foreach ($columns as $column) {
-            $columnDefinitions[] = "$column TEXT";
+            foreach ($safeRequested as $col) {
+                $selectedSchema[$col] = $sourceSchema[$col] ?? 'TEXT';
+            }
         }
-        return implode(', ', $columnDefinitions);
+
+        $columnNames = array_keys($selectedSchema);
+        $this->destination->createTableIfNotExists($safeDest, $selectedSchema);
+
+        $rows = $this->source->fetchAll($safeSource, $columnNames);
+
+        return $this->destination->insertBatch($safeDest, $columnNames, $rows);
     }
-    
-    
-   
 }

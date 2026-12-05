@@ -1,20 +1,32 @@
 {
     "name": "l-code/database-migrator",
-    "description": "A DATABASE MIGRATOR ME",
+    "description": "Lightweight, SOLID PHP 8.2+ PDO library for migrating and syncing tables and custom columns between MySQL and SQLite with strict identifier validation and atomic batch inserts.",
     "type": "library",
     "license": "MIT",
-    "autoload": {
-        "psr-4": {
-            "LCode\\DatabaseMigrator\\": "src/",
-            "src\\": "src/"
-        }
-    },
+    "keywords": ["php", "pdo", "mysql", "sqlite", "database-migration", "solid"],
     "authors": [
         {
-            "name": "L-CODE"
+            "name": "Ahmed Attia Hashem"
         }
     ],
     "require": {
+        "php": "^8.2",
         "ext-pdo": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "LCode\\DatabaseMigrator\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LCode\\DatabaseMigrator\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
     }
 }
